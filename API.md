@@ -118,7 +118,8 @@ statement, so two updates at the same time never overwrite each other.
 - `201` with the full item, for the lost create answer described under the rules.
 - `request_id` up to 100 characters.
 - `404` if the item does not exist or is deleted.
-- `422` if it would go below 0: `{"error": "Not enough in stock.", "quantity_active": 4}`.
+- `422` if it would go below 0: `{"error": "Not enough in stock.", "quantity_active": 4}`;
+  it also refuses a result above 2,147,483,647.
 - `409` `changed_meanwhile` if the item changed between the check and the update (it would go
   below 0 after all, or it was deleted); nothing changed, send it again. (A safeguard: with one server
   worker, requests run one at a time.)

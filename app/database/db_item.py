@@ -1,7 +1,12 @@
 import uuid
+import json
+from datetime import datetime
 
 from . import db_util as db
 from . import db_category, db_image, db_audit, db_subcategory
+from flask_login import current_user
+
+MAX_ITEM_QUANTITY = 2147483647
 
 ##################
 # ITEM FUNCTIONS #
@@ -270,33 +275,56 @@ def update_item_quantity_active(item_id, new_quantity):
 
     db_audit.insert_item_audit_event(item_id, "Updated active quantity.", item_before, get_item(item_id))
 
-# Add to (or subtract from) an item's active quantity in one statement, so two
-# updates at the same time can never overwrite each other. Like check-out, it is
-# refused if the quantity would go below 0. Returns the new active quantity, or
-# None if nothing changed (item missing or deleted, or not enough in stock).
+# Add to (or subtract from) an item's active quantity and record its audit event
+# in one transaction. Like check-out, it is refused outside the valid quantity
+# range. Returns the new active quantity, or None if nothing changed.
 def add_item_quantity_active(item_id, diff):
     db_connection = db.get_data_db()
     cursor = db_connection.cursor()
-    item_before = get_item(item_id)
 
-    cursor.execute("""
-        UPDATE item SET quantity_active=quantity_active + ? WHERE item_id=? AND deleted=0 AND quantity_active + ? >= 0""", (
+    try:
+        db_connection.execute("BEGIN IMMEDIATE")
+        item_before = get_item(item_id)
+        if item_before is None or item_before['deleted']:
+            db_connection.rollback()
+            return None
+
+        cursor.execute("""
+            UPDATE item SET quantity_active=quantity_active + ?
+            WHERE item_id=? AND deleted=0
+              AND quantity_active + ? >= 0
+              AND quantity_active + ? <= ?""", (
             int(diff),
             str(item_id).strip(),
-            int(diff)
+            int(diff),
+            int(diff),
+            MAX_ITEM_QUANTITY,
         ))
-    updated = cursor.rowcount
+        if cursor.rowcount == 0:
+            db_connection.rollback()
+            return None
 
-    # Save (commit) the changes
-    db_connection.commit()
-    cursor.close()
-
-    if updated == 0:
-        return None
-
-    item_after = get_item(item_id)
-    db_audit.insert_item_audit_event(item_id, "Updated active quantity.", item_before, item_after)
-    return item_after['quantity_active']
+        item_after = dict(item_before)
+        item_after['quantity_active'] += int(diff)
+        audit_user = str(db.get_username(current_user))
+        now = datetime.now().timestamp()
+        cursor.execute("""
+            INSERT INTO audit (date, type, id, user, event, before, after)
+            VALUES(?, 'ITEM', ?, ?, 'Updated active quantity.', ?, ?)""", (
+            now,
+            str(item_id),
+            audit_user,
+            json.dumps(item_before),
+            json.dumps(item_after),
+        ))
+        db_connection.commit()
+        return item_after['quantity_active']
+    except Exception:
+        db_connection.rollback()
+        raise
+    finally:
+        cursor.close()
+        db_connection.close()
 
 # Update an item's expired quantity
 def update_item_quantity_expired(item_id, new_quantity):
