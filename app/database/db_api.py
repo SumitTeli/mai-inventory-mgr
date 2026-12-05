@@ -1,8 +1,15 @@
 from datetime import datetime
 import json
+import uuid
 
 from . import db_util as db
-from . import db_audit
+from flask_login import current_user
+
+
+class ErpKeyAlreadyLinked(Exception):
+    def __init__(self, item_id):
+        super().__init__(item_id)
+        self.item_id = str(item_id)
 
 ######################
 # ERP LINK FUNCTIONS #
@@ -62,6 +69,111 @@ def get_erp_keys_for_item(item_id):
 
     cursor.close()
     return result
+
+# Create an item and its first ERP link in one transaction. This deliberately
+# does not call the legacy item/link helpers because each helper commits its
+# own connection.
+def create_item_with_erp_link(erp_key, category_id, name, location, quantity_active, subcategory_id):
+    db_connection = db.get_data_db()
+    cursor = db_connection.cursor()
+
+    try:
+        db_connection.execute("BEGIN IMMEDIATE")
+
+        existing = cursor.execute("""
+            SELECT item_id FROM item_erp_link WHERE erp_key=?""", (
+                str(erp_key).strip(),
+        )).fetchone()
+        if existing:
+            raise ErpKeyAlreadyLinked(existing[0])
+
+        category = cursor.execute("""
+            SELECT name, deleted FROM category WHERE category_id=?""", (
+                str(category_id).strip(),
+        )).fetchone()
+        if category is None or category[1]:
+            raise ValueError("Unknown category_id.")
+
+        subcategory = cursor.execute("""
+            SELECT subcategory_id, name, deleted FROM subcategory
+            WHERE subcategory_id=? AND category_id=?""", (
+                str(subcategory_id).strip(),
+                str(category_id).strip(),
+        )).fetchone()
+        if subcategory is None or subcategory[2]:
+            raise ValueError("Unknown subcategory_id for this category.")
+
+        item_id = str(uuid.uuid4())
+        now = int(datetime.now().timestamp())
+        cursor.execute("""
+            INSERT INTO item (
+                item_id, category_id, name, location, quantity_active,
+                quantity_expired, notes_public, url, deleted, notes_private,
+                subcategory_id
+            ) VALUES(?, ?, ?, ?, ?, 0, '', '', 0, '', ?)""", (
+            item_id,
+            str(category_id).strip(),
+            str(name).strip(),
+            str(location).strip(),
+            int(quantity_active),
+            str(subcategory_id).strip(),
+        ))
+        cursor.execute("""
+            INSERT INTO item_erp_link (erp_key, item_id, date)
+            VALUES(?, ?, ?)""", (
+            str(erp_key).strip(),
+            item_id,
+            now,
+        ))
+
+        item_after = {
+            'id': item_id,
+            'category_id': str(category_id),
+            'category_name': str(category[0]),
+            'category_status': int(category[1]),
+            'name': str(name).strip(),
+            'location': str(location).strip(),
+            'quantity_active': int(quantity_active),
+            'quantity_expired': 0,
+            'notes_public': '',
+            'url': '',
+            'deleted': False,
+            'notes_private': '',
+            'subcategory': {
+                'id': str(subcategory[0]),
+                'category_id': str(category_id),
+                'category_name': str(category[0]),
+                'name': str(subcategory[1]),
+                'deleted': int(subcategory[2]),
+            },
+        }
+        audit_user = str(db.get_username(current_user))
+        cursor.execute("""
+            INSERT INTO audit (date, type, id, user, event, before, after)
+            VALUES(?, 'ITEM', ?, ?, 'Created item.', ?, ?)""", (
+            now,
+            item_id,
+            audit_user,
+            '',
+            json.dumps(item_after),
+        ))
+        cursor.execute("""
+            INSERT INTO audit (date, type, id, user, event, before, after)
+            VALUES(?, 'ITEM', ?, ?, 'Linked ERP item number.', ?, ?)""", (
+            now,
+            item_id,
+            audit_user,
+            '',
+            json.dumps({'erp_key': str(erp_key).strip()}),
+        ))
+        db_connection.commit()
+        return item_id
+    except Exception:
+        db_connection.rollback()
+        raise
+    finally:
+        cursor.close()
+        db_connection.close()
 
 #########################
 # API REQUEST FUNCTIONS #

@@ -28,9 +28,9 @@ for every change made through the API.
   points to one item only. Numbers are letters, digits, `.`, `-` and `_` (starting with a
   letter or digit), so each one can be looked up in a URL.
 - **Nothing existing is overwritten.** The API creates items. It never changes a name,
-  category or note your team set, and never deletes anything your team made. (The one
-  delete: if a new item's number cannot be linked, the API takes back the item it just made,
-  so no item is left without its number. That shows in the audit log too.)
+  category or note your team set, and never deletes anything your team made. Creating an
+  item and linking its number are one database transaction, so a failed link leaves no
+  new item behind.
 - **Every write is applied at most once.** Every write carries a `request_id`:
   - A write that finished: sending the same `request_id` again returns the same answer and
     changes nothing. Writes run one at a time, so two copies arriving together are applied
