@@ -121,7 +121,7 @@ def __stored_answer(stored, kind, fingerprint):
     raise ApiError(409, "This request_id was already used for a different request.", code='request_id_reused')
 
 # The JSON body, read with a hard size limit (also when it comes without a
-# Content-Length, e.g. chunked, which the check in __check_api_key cannot see).
+# Content-Length, e.g. chunked, which the check in check_api_key cannot see).
 def __json_body():
     data = request.stream.read(MAX_BODY_BYTES + 1)
     if len(data) > MAX_BODY_BYTES:
@@ -257,22 +257,16 @@ def api_v1_create_item():
             raise ApiError(422, "Unknown category_id.")
         subcategory_id = __subcategory_for(category_id, __text(body, 'subcategory_id', MAX_ID_LENGTH))
 
-        item_id = database.insert_item(category_id, name, location, quantity, 0, "", "", "", subcategory_id)
         try:
-            linked = database.insert_erp_link(erp_key, item_id)
-        except BaseException:
-            # Linking broke off (an error, or the server shutting down, which raises
-            # SystemExit here). Unless the number did get linked to the new item, take
-            # that item back, so a new item without its number is never left behind.
-            if database.get_item_id_for_erp_key(erp_key) != item_id:
-                database.delete_item(item_id)
-            raise
-        if linked != item_id:
-            # The number was linked to another item in the meantime (only possible from
-            # outside this process): keep that one, take back the item just made.
-            database.delete_item(item_id)
+            item_id = database.create_item_with_erp_link(
+                erp_key, category_id, name, location, quantity, subcategory_id
+            )
+        except database.ErpKeyAlreadyLinked as e:
+            linked = e.item_id
             raise ApiError(409, "This erp_key is already linked to an item.", code='erp_key_linked',
                            item_id=linked, item_deleted=__item_json(linked) is None)
+        except ValueError as e:
+            raise ApiError(422, str(e))
         return __item_json(item_id), 201
 
     return run_once(body, 'create', write)
