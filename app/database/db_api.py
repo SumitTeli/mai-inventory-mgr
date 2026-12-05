@@ -11,6 +11,9 @@ class ErpKeyAlreadyLinked(Exception):
         super().__init__(item_id)
         self.item_id = str(item_id)
 
+class ItemNotFound(Exception):
+    pass
+
 ######################
 # ERP LINK FUNCTIONS #
 ######################
@@ -37,6 +40,57 @@ def insert_erp_link(erp_key, item_id):
         db_audit.insert_item_audit_event(item_id, "Linked ERP item number.", "", {'erp_key': str(erp_key).strip()})
 
     return get_item_id_for_erp_key(erp_key)
+
+# Link an ERP item number to an active item and record the audit event in one
+# transaction. Linking a number already linked to this item is a no-op.
+def link_erp_key_to_item(erp_key, item_id):
+    erp_key = str(erp_key).strip()
+    item_id = str(item_id).strip()
+    db_connection = db.get_data_db()
+    cursor = db_connection.cursor()
+
+    try:
+        db_connection.execute("BEGIN IMMEDIATE")
+
+        item = cursor.execute("""
+            SELECT item_id, deleted FROM item WHERE item_id=?""", (
+                item_id,
+        )).fetchone()
+        if item is None or item[1]:
+            raise ItemNotFound(item_id)
+
+        existing = cursor.execute("""
+            SELECT item_id FROM item_erp_link WHERE erp_key=?""", (
+                erp_key,
+        )).fetchone()
+        if existing:
+            linked_item_id = str(existing[0])
+            if linked_item_id != item_id:
+                raise ErpKeyAlreadyLinked(linked_item_id)
+            db_connection.commit()
+            return item_id
+
+        now = int(datetime.now().timestamp())
+        cursor.execute("""
+            INSERT INTO item_erp_link (erp_key, item_id, date)
+            VALUES(?, ?, ?)""", (erp_key, item_id, now))
+        cursor.execute("""
+            INSERT INTO audit (date, type, id, user, event, before, after)
+            VALUES(?, 'ITEM', ?, ?, 'Linked ERP item number.', ?, ?)""", (
+                now,
+                item_id,
+                str(db.get_username(current_user)),
+                '',
+                json.dumps({'erp_key': erp_key}),
+        ))
+        db_connection.commit()
+        return item_id
+    except Exception:
+        db_connection.rollback()
+        raise
+    finally:
+        cursor.close()
+        db_connection.close()
 
 # Get the item_id an ERP item number is linked to (None if it is not linked)
 def get_item_id_for_erp_key(erp_key):

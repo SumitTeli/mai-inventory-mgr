@@ -314,10 +314,12 @@ def api_v1_item_erp_link(item_id):
 
     def write():
         erp_key = __erp_key(body)
-        if __item_json(item_id) is None:
+        try:
+            linked = database.link_erp_key_to_item(erp_key, item_id)
+        except database.ItemNotFound:
             raise ApiError(404, "Item not found.")
-        linked = database.insert_erp_link(erp_key, item_id)
-        if linked != item_id:
+        except database.ErpKeyAlreadyLinked as e:
+            linked = e.item_id
             raise ApiError(409, "This erp_key is already linked to another item.", code='erp_key_linked',
                            item_id=linked, item_deleted=__item_json(linked) is None)
         return __item_json(item_id), 200
