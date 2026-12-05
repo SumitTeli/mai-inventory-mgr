@@ -293,6 +293,8 @@ def api_v1_item_quantity(item_id):
         # Same rule as check-out on the website: never below 0.
         if item['quantity_active'] + diff < 0:
             raise ApiError(422, "Not enough in stock.", quantity_active=item['quantity_active'])
+        if item['quantity_active'] + diff > MAX_QUANTITY:
+            raise ApiError(422, "Quantity is too large.", quantity_active=item['quantity_active'])
         new_quantity = database.add_item_quantity_active(item_id, diff)
         if new_quantity is None:
             # Safeguard: the update itself re-checks "never below 0" in the same statement.
