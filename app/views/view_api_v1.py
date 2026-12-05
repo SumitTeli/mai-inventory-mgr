@@ -14,8 +14,6 @@ import hmac
 #     "Authorization: Bearer <MAI_API_KEY>".
 #   - Errors are always JSON, never the site's HTML error page.
 
-MAX_BODY_BYTES = 64 * 1024
-
 ##################
 # AUTH + HELPERS #
 ##################
@@ -26,15 +24,16 @@ class ApiError(Exception):
         self.status = status
         self.body = dict({'error': message}, **extra)
 
-def __check_api_key():
+def is_api_request():
+    return request.path == '/api/v1' or request.path.startswith('/api/v1/')
+
+def check_api_key():
     if not config.API_KEY:
         raise ApiError(503, "The API is not enabled on this server.")
     header = request.headers.get('Authorization', '')
     supplied = header[7:].strip() if header[:7].lower() == 'bearer ' else ''
     if not supplied or not hmac.compare_digest(supplied.encode('utf-8'), config.API_KEY.encode('utf-8')):
         raise ApiError(401, "Unauthorized.")
-    if (request.content_length or 0) > MAX_BODY_BYTES:
-        raise ApiError(413, "The request is too large.")
 
 # Check the key, run the endpoint, and always answer in JSON
 # (the site-wide error handler would otherwise redirect to the HTML error page).
@@ -42,7 +41,7 @@ def api_endpoint(handler):
     @wraps(handler)
     def wrapper(*args, **kwargs):
         try:
-            __check_api_key()
+            check_api_key()
             body, status = handler(*args, **kwargs)
         except ApiError as e:
             body, status = e.body, e.status
@@ -71,17 +70,3 @@ def api_v1_categories():
             ],
         })
     return {'categories': categories}, 200
-
-@api_endpoint
-def __unknown_call():
-    raise ApiError(404, "Unknown API call.")
-
-# Anything else under /api/v1 (an unknown path, or a method the call does not
-# take): a JSON 404, after the key check, instead of the site's HTML error page.
-@app.before_request
-def api_v1_unknown():
-    if request.routing_exception is None:
-        return None
-    if request.path != '/api/v1' and not request.path.startswith('/api/v1/'):
-        return None
-    return __unknown_call()

@@ -20,7 +20,6 @@ To change the key, set a new one; the old one stops working at once.
 - **Auth:** every call needs `Authorization: Bearer <MAI_API_KEY>`. A missing or wrong key
   answers `401`. The key is only ever used server to server, never on a scanning PC.
 - **Errors are always JSON:** `{"error": "..."}`, also for an unknown `/api/v1` path.
-- **Small requests only:** a body over 64 KB is refused (`413`).
 - **Only the key counts.** A website login or session cookie gives no access to `/api/v1`,
   so there is no CSRF risk.
 
